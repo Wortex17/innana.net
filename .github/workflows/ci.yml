@@ -47,7 +47,7 @@ jobs:
         run: |
           dotnet tool exec --yes dotnet-reportgenerator-globaltool@5.6.3 -- \
             "-reports:coverage/coverage.cobertura.xml" "-targetdir:coverage/report" "-sourcedirs:." \
-            "-assemblyfilters:+Shebrat.*;-*.Tests" "-reporttypes:Html;JsonSummary;MarkdownSummaryGithub"
+            "-assemblyfilters:+Innana.*;-*.Tests" "-reporttypes:Html;JsonSummary;MarkdownSummaryGithub"
           cat coverage/report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage report

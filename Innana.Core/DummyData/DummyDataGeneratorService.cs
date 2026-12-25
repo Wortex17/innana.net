@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 namespace Innana.Core.DummyData;
 
 /// <summary>
-/// Finds the repository by walking up from the folder of the running app, else from the current folder, then runs the generator script with Python.
+/// Finds the repository by walking up from the folder of the running app, else from the current folder, then runs the generator script with Python 3 from the PATH.
 /// </summary>
 public class DummyDataGeneratorService : IDummyDataGeneratorService
 {
@@ -72,7 +72,8 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
         var incompleteFolderPath = $"{dataFolderPath}.incomplete-{Guid.NewGuid():N}";
         try
         {
-            await RunGeneratorAsync(repositoryRootPath, seed, incompleteFolderPath, cancellationToken);
+            var scriptPath = _fileSystem.Path.Combine(repositoryRootPath, GeneratorScriptRelativePath);
+            await RunGeneratorScriptAsync(scriptPath, seed, incompleteFolderPath, cancellationToken);
             MoveIntoPlace(incompleteFolderPath, dataFolderPath, replaceExisting);
         }
         finally
@@ -167,14 +168,13 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
         }
     }
 
-    private async Task RunGeneratorAsync(string repositoryRootPath, int seed, string outputFolderPath, CancellationToken cancellationToken)
+    private static async Task RunGeneratorScriptAsync(string scriptPath, int seed, string outputFolderPath, CancellationToken cancellationToken)
     {
-        var generatorPath = _fileSystem.Path.Combine(repositoryRootPath, GeneratorRelativePath);
         // Windows installs usually only have python on the PATH, Linux usually only python3
         var pythonCommand = OperatingSystem.IsWindows() ? "python" : "python3";
         var startInfo = new ProcessStartInfo(pythonCommand)
         {
-            ArgumentList = { "-I", generatorPath, "--seed", seed.ToString(CultureInfo.InvariantCulture), "--out", outputFolderPath },
+            ArgumentList = { "-I", scriptPath, "--seed", seed.ToString(CultureInfo.InvariantCulture), "--out", outputFolderPath },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -206,7 +206,7 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
             await standardOutputTask;
             var standardError = await standardErrorTask;
             if (process.ExitCode != 0)
-                throw new InvalidOperationException($"The dummy data generator {generatorPath} failed with exit code {process.ExitCode}: {standardError.Trim()}");
+                throw new InvalidOperationException($"The dummy data generator {scriptPath} failed with exit code {process.ExitCode}: {standardError.Trim()}");
         }
     }
 
@@ -221,7 +221,7 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
     private const string GenerateOptionWithValue = $"{GenerateOption}=";
     private const string DataRootPathOptionWithValue = $"{DataRootPathOption}=";
     private const string RepositoryMarkerFileName = "Innana.slnx";
-    private static readonly string GeneratorRelativePath = Path.Combine("tools", "datagen", "generate_dummymoviedb_data.py");
+    private static readonly string GeneratorScriptRelativePath = Path.Combine("tools", "datagen", "generate_dummymoviedb_data.py");
 
     private readonly IFileSystem _fileSystem;
     private readonly ILogger<DummyDataGeneratorService> _logger;

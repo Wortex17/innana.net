@@ -54,7 +54,7 @@ public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData) : 
             Assert.Same(bulkSource, bulkStore.Source);
             Assert.Equal(DummyMovieDbBulkStoreProvider.DataProviderId, bulkStore.ProviderId);
             Assert.Equal(DummyMovieDbBulkStoreProvider.StoreBuilderId, bulkStore.StoreBuilderId);
-            Assert.False(bulkStore.IsBuilt);
+            Assert.Equal(DummyMovieDbBulkStoreBuildState.Unbuilt, bulkStore.BuildState);
         }
     }
 
@@ -67,7 +67,7 @@ public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData) : 
 
         await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(bulkStore, TestContext.Current.CancellationToken);
 
-        Assert.True(bulkStore.IsBuilt);
+        Assert.Equal(DummyMovieDbBulkStoreBuildState.Built, bulkStore.BuildState);
         var storeDir = Path.Combine(bulkStore.Source.Path, DummyMovieDbBulkStoreProvider.StoreBuilderId);
         Assert.Equal(Path.Combine(storeDir, DummyMovieDbBulkStoreProvider.StoreDatabaseFileName), bulkStore.DatabaseFilePath);
         Assert.Equal(Path.Combine(storeDir, DummyMovieDbBulkStoreProvider.StoreManifestFileName), bulkStore.ManifestFilePath);
@@ -104,7 +104,7 @@ public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData) : 
         var bulkStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
 
         Assert.NotSame(builtStore, bulkStore);
-        Assert.True(bulkStore.IsBuilt);
+        Assert.Equal(DummyMovieDbBulkStoreBuildState.Built, bulkStore.BuildState);
         Assert.Equal(builtStore.Source.Path, bulkStore.Source.Path);
         Assert.Equal(DummyMovieDbBulkStoreProvider.StoreBuilderId, bulkStore.StoreBuilderId);
         Assert.Equal(builtStore.DatabaseFilePath, bulkStore.DatabaseFilePath);
@@ -123,15 +123,79 @@ public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData) : 
         await File.WriteAllTextAsync(leftoverFilePath, "", TestContext.Current.CancellationToken);
 
         var bulkStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
-        Assert.False(bulkStore.IsBuilt);
+        Assert.Equal(DummyMovieDbBulkStoreBuildState.Unbuilt, bulkStore.BuildState);
         Assert.Null(bulkStore.ManifestFilePath);
 
         await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(bulkStore, TestContext.Current.CancellationToken);
 
-        Assert.True(bulkStore.IsBuilt);
+        Assert.Equal(DummyMovieDbBulkStoreBuildState.Built, bulkStore.BuildState);
         Assert.True(File.Exists(bulkStore.ManifestFilePath));
         Assert.True(File.Exists(bulkStore.DatabaseFilePath));
         Assert.False(File.Exists(leftoverFilePath));
+    }
+
+    [Theory]
+    [InlineData("changed source file")]
+    [InlineData("removed source file")]
+    [InlineData("added source file")]
+    [InlineData("other store builder version")]
+    [InlineData("unreadable manifest")]
+    public async Task DiscoverOutOfSyncBulkStore(string change)
+    {
+        var fs = new FileSystem();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        CopyGeneration(2);
+        var sourceDir = Path.Combine(_tempRoot, "gen2");
+        // Built without episodes, so adding them is a change as well
+        File.Delete(Path.Combine(sourceDir, DummyMovieDbDumpReader.EpisodesFileName));
+        var builtStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+        await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(builtStore, cancellationToken);
+
+        switch (change)
+        {
+            case "changed source file":
+                await File.AppendAllTextAsync(Path.Combine(sourceDir, DummyMovieDbDumpReader.TitlesFileName), "\r\n", cancellationToken);
+                break;
+            case "removed source file":
+                File.Delete(Path.Combine(sourceDir, DummyMovieDbDumpReader.ActorsFileName));
+                break;
+            case "added source file":
+                File.Copy(dummyData.GetDataFilePath(2, DummyMovieDbDumpReader.EpisodesFileName), Path.Combine(sourceDir, DummyMovieDbDumpReader.EpisodesFileName));
+                break;
+            case "other store builder version":
+                var manifestText = await File.ReadAllTextAsync(builtStore.ManifestFilePath!, cancellationToken);
+                await File.WriteAllTextAsync(builtStore.ManifestFilePath!,
+                    manifestText.Replace(DummyMovieDbBulkStoreProvider.StoreBuilderId, "innana.dummymoviedb.bulkstore.v-1"), cancellationToken);
+                break;
+            case "unreadable manifest":
+                await File.WriteAllTextAsync(builtStore.ManifestFilePath!, "{ not json", cancellationToken);
+                break;
+        }
+
+        var bulkStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+
+        Assert.Equal(DummyMovieDbBulkStoreBuildState.OutOfSync, bulkStore.BuildState);
+        Assert.Equal(builtStore.DatabaseFilePath, bulkStore.DatabaseFilePath);
+        Assert.Equal(builtStore.ManifestFilePath, bulkStore.ManifestFilePath);
+    }
+
+    [Fact]
+    public async Task RebuildOutOfSyncBulkStore()
+    {
+        var fs = new FileSystem();
+        CopyGeneration(2);
+        var titlesFilePath = Path.Combine(_tempRoot, "gen2", DummyMovieDbDumpReader.TitlesFileName);
+        var builtStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+        await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(builtStore, TestContext.Current.CancellationToken);
+        await File.AppendAllTextAsync(titlesFilePath, "\r\n", TestContext.Current.CancellationToken);
+        var bulkStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+        Assert.Equal(DummyMovieDbBulkStoreBuildState.OutOfSync, bulkStore.BuildState);
+
+        await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(bulkStore, TestContext.Current.CancellationToken);
+
+        Assert.Equal(DummyMovieDbBulkStoreBuildState.Built, bulkStore.BuildState);
+        var rediscoveredStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+        Assert.Equal(DummyMovieDbBulkStoreBuildState.Built, rediscoveredStore.BuildState);
     }
 
     /// <summary>

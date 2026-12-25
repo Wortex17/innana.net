@@ -44,17 +44,45 @@ public class DummyMovieDbBulkStore
     /// </summary>
     public required string StoreBuilderId { get; set; }
     /// <summary>
-    /// True if this store was built and is loadable
+    /// Whether this store was built, and whether it still fits its builder and source
     /// </summary>
-    public bool IsBuilt { get; set; } = false;
+    public DummyMovieDbBulkStoreBuildState BuildState { get; set; } = DummyMovieDbBulkStoreBuildState.Unbuilt;
     /// <summary>
-    /// The database file of this store, once built
+    /// The database file of this store, once built, also when out of sync
     /// </summary>
     public string? DatabaseFilePath { get; set; }
     /// <summary>
-    /// The manifest file of this store, once built
+    /// The manifest file of this store, once built, also when out of sync
     /// </summary>
     public string? ManifestFilePath { get; set; }
+}
+
+public enum DummyMovieDbBulkStoreBuildState
+{
+    /// <summary>
+    /// Never built, or the build did not finish
+    /// </summary>
+    Unbuilt,
+    /// <summary>
+    /// Built by this store builder from the source files as they are now, so it is loadable
+    /// </summary>
+    Built,
+    /// <summary>
+    /// Built, but by another store builder or version, or the source files changed since, or its manifest is unreadable.
+    /// Needs a rebuild before it is loaded.
+    /// </summary>
+    OutOfSync,
+}
+
+public static class DummyMovieDbBulkStoreBuildStateExtensions
+{
+    extension(DummyMovieDbBulkStoreBuildState buildState)
+    {
+        /// <summary>
+        /// True if the store is <see cref="DummyMovieDbBulkStoreBuildState.Built"/>, so it is loadable
+        /// </summary>
+        public bool IsBuilt => buildState == DummyMovieDbBulkStoreBuildState.Built;
+    }
 }
 
 /// <summary>
@@ -151,7 +179,7 @@ public class DummyMovieDbBulkStoreProvider(IFileSystem fileSystem)
 
     public async Task BuildBulkStore(DummyMovieDbBulkStore bulkStore, CancellationToken cancellationToken = default)
     {
-        if(bulkStore.IsBuilt)
+        if(bulkStore.BuildState.IsBuilt)
             return;
         if(bulkStore.StoreBuilderId != StoreBuilderId)
             return;
@@ -166,11 +194,9 @@ public class DummyMovieDbBulkStoreProvider(IFileSystem fileSystem)
         if(!sourceTitlesFile.Exists && !sourceActorsFile.Exists && !sourceEpisodesFile.Exists)
             return; // No usable source exists
 
-        var sourceFiles = new List<DummyMovieDbBulkStoreManifest.SourceFile>();
-        foreach (var sourceFile in new[] { sourceTitlesFile, sourceActorsFile, sourceEpisodesFile })
-            sourceFiles.Add(await DescribeSourceFile(sourceFile, cancellationToken));
+        var sourceFiles = await DescribeSourceFiles([sourceTitlesFile, sourceActorsFile, sourceEpisodesFile], cancellationToken);
 
-        // Leftovers of a build that did not finish
+        // Leftovers of a build that did not finish, or the out of sync store this one replaces
         var storeDir = bulkSourceDir.SubDirectory(StoreBuilderId);
         if (storeDir.Exists)
             storeDir.Delete(recursive: true);
@@ -190,7 +216,42 @@ public class DummyMovieDbBulkStoreProvider(IFileSystem fileSystem)
 
         bulkStore.DatabaseFilePath = databaseFile.FullName;
         bulkStore.ManifestFilePath = manifestFile.FullName;
-        bulkStore.IsBuilt = true;
+        bulkStore.BuildState = DummyMovieDbBulkStoreBuildState.Built;
+    }
+
+    private static async Task<List<DummyMovieDbBulkStoreManifest.SourceFile>> DescribeSourceFiles(IFileInfo[] files, CancellationToken cancellationToken)
+    {
+        var sourceFiles = new List<DummyMovieDbBulkStoreManifest.SourceFile>();
+        foreach (var file in files)
+            sourceFiles.Add(await DescribeSourceFile(file, cancellationToken));
+        return sourceFiles;
+    }
+
+    /// <summary>
+    /// Checks that the manifest was written by this store builder, of this version, from source files that still look the same.
+    /// </summary>
+    /// <returns><see cref="DummyMovieDbBulkStoreBuildState.Built"/> if all matches, else <see cref="DummyMovieDbBulkStoreBuildState.OutOfSync"/></returns>
+    private static async Task<DummyMovieDbBulkStoreBuildState> VerifyManifest(IFileInfo manifestFile, IFileInfo[] sourceFiles, CancellationToken cancellationToken)
+    {
+        DummyMovieDbBulkStoreManifest? manifest;
+        try
+        {
+            await using var manifestStream = manifestFile.OpenRead();
+            manifest = await JsonSerializer.DeserializeAsync<DummyMovieDbBulkStoreManifest>(manifestStream, DummyMovieDbBulkStoreManifest.JsonOptions, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return DummyMovieDbBulkStoreBuildState.OutOfSync;
+        }
+
+        // The id carries the version, so a store of an older builder version is out of sync as well
+        if (manifest?.SourceFiles is null || manifest.StoreBuilderId != StoreBuilderId || manifest.ProviderId != DataProviderId)
+            return DummyMovieDbBulkStoreBuildState.OutOfSync;
+
+        var foundSourceFiles = await DescribeSourceFiles(sourceFiles, cancellationToken);
+        return manifest.SourceFiles.SequenceEqual(foundSourceFiles)
+            ? DummyMovieDbBulkStoreBuildState.Built
+            : DummyMovieDbBulkStoreBuildState.OutOfSync;
     }
 
     private static async Task<DummyMovieDbBulkStoreManifest.SourceFile> DescribeSourceFile(IFileInfo file, CancellationToken cancellationToken)
@@ -246,14 +307,13 @@ public class DummyMovieDbBulkStoreProvider(IFileSystem fileSystem)
         var storeManifestFile = storeDir.File(StoreManifestFileName);
         if (storeManifestFile.Exists && storeDatabaseFile.Exists)
         {
-            //TODO: Verify hashes
             return new DummyMovieDbBulkStore()
             {
                 ProviderId = DataProviderId,
                 StoreBuilderId = StoreBuilderId,
                 Name = bulkSource.Name,
                 Source = bulkSource,
-                IsBuilt = true,
+                BuildState = await VerifyManifest(storeManifestFile, [sourceTitlesFile, sourceActorsFile, sourceEpisodesFile], CancellationToken.None),
                 DatabaseFilePath = storeDatabaseFile.FullName,
                 ManifestFilePath = storeManifestFile.FullName,
             };
@@ -266,7 +326,7 @@ public class DummyMovieDbBulkStoreProvider(IFileSystem fileSystem)
             StoreBuilderId = StoreBuilderId,
             Name = bulkSource.Name,
             Source = bulkSource,
-            IsBuilt = false
+            BuildState = DummyMovieDbBulkStoreBuildState.Unbuilt
         };
     }
 

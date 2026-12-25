@@ -17,6 +17,14 @@ public abstract class Launchpad
             .AddInnanaCore(args, shebratHostSettings)
             ;
     }
+    
+    public static ShebratHostBuilder CreateDefaultTestableHostBuilder(string[] args, out ShebratHostSettings shebratHostSettings)
+    {
+        shebratHostSettings = ShebratHostIntegration.CreateDefaultShebratHostSettings();
+        return ShebratLaunchpad.CreateCommonBuilder(args, shebratHostSettings)
+                .AddInnanaTestableCore(args, shebratHostSettings)
+            ;
+    }
 
     public static ILogger GetMainLogger(IHost host)
     {

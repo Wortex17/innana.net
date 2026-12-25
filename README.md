@@ -1,5 +1,11 @@
 ﻿# Innana
 
+[![Build](https://github.com/Wortex17/innana.net/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Wortex17/innana.net/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fwortex17.github.io%2Finnana.net%2FSummary.json&query=%24.summary.linecoverage&suffix=%25&label=coverage&color=blue)](https://wortex17.github.io/innana.net/)
+[![Latest release](https://img.shields.io/github/v/release/Wortex17/innana.net)](https://github.com/Wortex17/innana.net/releases/latest)
+[![NuGet](https://img.shields.io/nuget/v/Infrablack.Innana.Core)](https://www.nuget.org/packages/Infrablack.Innana.Core)
+[![License](https://img.shields.io/github/license/Wortex17/innana.net)](https://github.com/Wortex17/innana.net/blob/main/LICENSE)
+
 Innana is a metadata cache, store and query tool.
 It builds long-lived local stores from exports, dumps and the occasional live query, so metadata can be queried and perused without burdening the hosts it comes from.
 Its main use is feeding metadata augmenters, eg. of media servers like Plex and Jellyfin, or of download managers.

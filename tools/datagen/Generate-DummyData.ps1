@@ -3,10 +3,12 @@
 Generates the dummy movie/series data into dummydata/seed<Seed>/ at the repository root, unless it exists already.
 
 .DESCRIPTION
-Runs generate_dummymoviedb_data.py with a fixed seed, so every run gives the same data.
+Runs generate_dummymoviedb_data.py with a fixed seed and the same counts as DummyDataGeneratorService,
+so every run gives the same data: 3 generations, each after the first adding, modifying and removing 10 titles.
+Data generated with other counts is generated again.
 The data is written to a folder of its own first and moved into place once complete,
 so a failed run never leaves a folder that only looks complete.
-Hosts do the same when launched with --gen-dummy-data, see IDummyDataGeneratorService.
+Testable hosts do the same when launched with --gen-dummy-data, see IDummyDataGeneratorService.
 
 With -Force, existing data is replaced.
 
@@ -29,14 +31,31 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $generatorPath = Join-Path $PSScriptRoot 'generate_dummymoviedb_data.py'
 $dataFolderPath = Join-Path (Join-Path $repoRoot 'dummydata') "seed$Seed"
 $dataFileNames = @('titles.csv', 'actors.csv', 'episodes.csv')
+# Keep in line with the constants of DummyDataGeneratorService
+$generationCount = 3
+$titlesPerChange = 10
 
 function Test-DataComplete([string]$FolderPath) {
-    foreach ($fileName in $dataFileNames) {
-        if (-not (Test-Path -LiteralPath (Join-Path $FolderPath $fileName) -PathType Leaf)) {
-            return $false
+    for ($generation = 1; $generation -le $generationCount; $generation++) {
+        $fileNames = if ($generation -eq 1) { $dataFileNames } else { $dataFileNames + 'changes.csv' }
+        foreach ($fileName in $fileNames) {
+            if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $FolderPath "gen$generation") $fileName) -PathType Leaf)) {
+                return $false
+            }
         }
     }
-    $true
+    $manifestPath = Join-Path $FolderPath 'manifest.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        return $false
+    }
+    try {
+        $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+    }
+    catch {
+        return $false
+    }
+    ($manifest.seed -eq $Seed) -and ($manifest.generations -eq $generationCount) -and
+        ($manifest.added -eq $titlesPerChange) -and ($manifest.modified -eq $titlesPerChange) -and ($manifest.removed -eq $titlesPerChange)
 }
 
 function Get-PythonCommand {
@@ -59,7 +78,8 @@ if ((Test-DataComplete $dataFolderPath) -and -not $Force) {
 $python = Get-PythonCommand
 $incompleteFolderPath = "$dataFolderPath.incomplete-$([guid]::NewGuid().ToString('N'))"
 try {
-    & $python -I $generatorPath --seed $Seed --out $incompleteFolderPath
+    & $python -I $generatorPath --seed $Seed --out $incompleteFolderPath --generations $generationCount `
+        --added $titlesPerChange --modified $titlesPerChange --removed $titlesPerChange
     if ($LASTEXITCODE -ne 0) {
         throw "The generator failed with exit code $LASTEXITCODE."
     }

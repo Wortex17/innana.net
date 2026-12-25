@@ -1,11 +1,19 @@
-"""Fake movie/series database. Deterministic: the same seed always gives the same set.
-Usage: python3 generate_dummymoviedb_data.py [--seed 42] [--out <folder>]"""
-import argparse, csv, os, random, datetime as dt, unicodedata
+"""Fake movie/series database. Deterministic: the same seed and counts always give the same set.
+Writes one full snapshot per generation into <out>/gen<n>/, like the dumps of a bulk source.
+Each generation after the first adds, modifies and removes titles, listed in its changes.csv.
+The first generation does not depend on the counts, and manifest.json is written last, once all generations are complete.
+Usage: python3 generate_dummymoviedb_data.py [--seed 42] [--out <folder>] [--generations 1] [--added 10] [--modified 10] [--removed 10]"""
+import argparse, csv, json, os, random, datetime as dt, unicodedata
 from collections import Counter
 ARGS=argparse.ArgumentParser(description="Writes titles.csv, actors.csv and episodes.csv of a fake movie/series database.")
 ARGS.add_argument("--seed",type=int,default=42,help="Seed of the generated set (default: 42)")
-ARGS.add_argument("--out",default=".",help="Folder to write the CSV files to, created if missing (default: the current folder)")
+ARGS.add_argument("--out",default=".",help="Folder to write the generation folders to, created if missing (default: the current folder)")
+ARGS.add_argument("--generations",type=int,default=1,help="Number of generations (default: 1)")
+ARGS.add_argument("--added",type=int,default=10,help="Titles added per generation after the first (default: 10)")
+ARGS.add_argument("--modified",type=int,default=10,help="Titles modified per generation after the first (default: 10)")
+ARGS.add_argument("--removed",type=int,default=10,help="Titles removed per generation after the first (default: 10)")
 ARGS=ARGS.parse_args()
+assert ARGS.generations>=1 and min(ARGS.added,ARGS.modified,ARGS.removed)>=0, "--generations must be at least 1, the counts at least 0"
 SEED=ARGS.seed; OUT=ARGS.out; R=random.Random(SEED); TODAY=dt.date(2026,12,1)
 # English | German | optional lang:original title.  First 14 per genre = movies, last 6 = series
 TITLES={
@@ -328,9 +336,9 @@ def name(used):
     while 1:
         n=f"{R.choice(F)} {R.choice(L)}"
         if n not in used: used.add(n); return n
-def write(fn,rows):
-    os.makedirs(OUT,exist_ok=True)
-    with open(os.path.join(OUT,fn),"w",newline="",encoding="utf-8") as f:
+def write(folder,fn,rows):
+    os.makedirs(os.path.join(OUT,folder),exist_ok=True)
+    with open(os.path.join(OUT,folder,fn),"w",newline="",encoding="utf-8") as f:
         w=csv.DictWriter(f,rows[0].keys()); w.writeheader(); w.writerows(rows)
 
 # ---- people. 140 actors: 126 distinct names + 14 namesakes (one name is shared by three)
@@ -358,16 +366,19 @@ for g,t in TITLES.items():
         p=l.split("|"); lc,o=p[2].split(":",1) if len(p)>2 else ("en",p[0])
         work.append(["movie" if i<14 else "series",g,p[0],p[1],lc,o]); by[p[0]]=p[1]
 for t,g in DUPES: work.append(["movie",g,t,by[t],"en",t])
-R.shuffle(work); taken={}; combos=set(); T=[]; E=[]; deck={}
+R.shuffle(work); taken={}; combos=set(); T=[]; E=[]; deck={}; IDS=Counter()
+def next_id(prefix,width):
+    IDS[prefix]+=1; return f"{prefix}{IDS[prefix]:0{width}d}"
 def draw(k,seq):
     if not deck.get(k): deck[k]=list(seq); R.shuffle(deck[k])
     return deck[k].pop()
-for i,(ty,g,t,de,lc,o) in enumerate(work,1):
-    m=ty=="movie"; tid=f"T{i:04d}"
+# one title row and its episodes, released up to the given day
+def make_title(tid,ty,g,t,de,lc,o,today):
+    m=ty=="movie"; eps=[]
     while 1:
         y=R.choice([R.randint(1964,1999),R.randint(1995,2026),R.randint(2008,2026)]) if m else R.randint(1994,2026)
         if y not in taken.get(t,[]): break
-    taken.setdefault(t,[]).append(y); rd=min(dt.date(y,1,1)+dt.timedelta(R.randint(0,363)),TODAY)
+    taken.setdefault(t,[]).append(y); rd=min(dt.date(y,1,1)+dt.timedelta(R.randint(0,363)),today)
     her,setu,tw,tag=P[g]
     while 1:
         h=draw(g+"h",opts(her,";")) if her else ""; s=draw(g+"s",opts(setu,"\n")); x=draw(g+"t",opts(tw,";"))
@@ -397,14 +408,14 @@ for i,(ty,g,t,de,lc,o) in enumerate(work,1):
         cnt=[ne//ns+(k<ne%ns) for k in range(ns)]; ab=0; rnk=0
         for sn,c in enumerate(cnt,1):
             start=dt.date(y+sn-1,rd.month,min(rd.day,28))
-            if start+dt.timedelta(7*(c-1))>TODAY: start=TODAY-dt.timedelta(7*(c-1))
+            if start+dt.timedelta(7*(c-1))>today: start=today-dt.timedelta(7*(c-1))
             if sn==1: rd=start; y=start.year
             for en in range(1,c+1):
                 ab+=1; ad=start+dt.timedelta(7*(en-1))
                 W1="Broken Second Silent Last Hidden Wrong Red Empty Long Borrowed Cold Open".split(); W2="Door Letter Promise Guest Bridge Witness Storm Key Supper Signal Garden Debt".split()
                 et="Pilot" if ab==1 and R.random()<.4 else R.choice([lambda:f"The {R.choice(W1)} {R.choice(W2)}",lambda:f"{R.choice(W2)}s and {R.choice(W2)}s",lambda:f"{R.choice(['Before','After','Under','Without'])} the {R.choice(W2)}",lambda:R.choice(["Homecoming","Loose Ends","Aftermath","Crossroads","Reckoning","Fallout","Old Friends"]),lambda:f"A {R.choice([w for w in W1 if w not in('Empty','Open','Last')])} {R.choice(W2)}"])()
-                E.append(dict(episode_id=f"E{len(E)+1:05d}",series_id=tid,series_title=t,season_number=sn,episode_number=en,absolute_number=ab,episode_code=f"S{sn:02d}E{en:02d}",title=et,air_date=ad.isoformat(),runtime_minutes=rt+R.randint(-3,4),rating=round(min(9.8,max(2,rating+R.gauss(0,.5))),1),votes=max(5,int(votes*R.uniform(.03,.15)))))
-        end=int(E[-1]["air_date"][:4]); st="Returning Series" if end>=2025 and R.random()<.7 else R.choice(["Ended","Ended","Canceled"])
+                eps.append(dict(episode_id=next_id("E",5),series_id=tid,series_title=t,season_number=sn,episode_number=en,absolute_number=ab,episode_code=f"S{sn:02d}E{en:02d}",title=et,air_date=ad.isoformat(),runtime_minutes=rt+R.randint(-3,4),rating=round(min(9.8,max(2,rating+R.gauss(0,.5))),1),votes=max(5,int(votes*R.uniform(.03,.15)))))
+        end=int(eps[-1]["air_date"][:4]); st="Returning Series" if end>=2025 and R.random()<.7 else R.choice(["Ended","Ended","Canceled"])
         if st=="Returning Series": end=""
     blank=lambda v,p:"" if R.random()<p else v
     sortt=next((t[len(a):]+", "+a.strip() for a in("The ","A ") if t.startswith(a)),t)
@@ -412,7 +423,7 @@ for i,(ty,g,t,de,lc,o) in enumerate(work,1):
     cn=[a["name"] for a in cast]; style=R.random()
     aids={f"actor_{k+1}_id":(cast[k]["actor_id"] if k<n else "") for k in range(5)}
     ytxt=str(y) if m else (f"{y}–{end}" if end!=y else str(y))
-    T.append(dict(id=tid,type=ty,title=t,original_title=o,localized_title=blank(de,.1),localized_title_language="de",sort_title=sortt,
+    return dict(id=tid,type=ty,title=t,original_title=o,localized_title=blank(de,.1),localized_title_language="de",sort_title=sortt,
      release_year=y,release_date=rd.isoformat(),release_date_text=blank(rd.strftime(R.choice(["%d.%m.%Y","%m/%d/%Y","%B %d, %Y","%b %Y"])),.12),year_label=f"({ytxt})" if R.random()<.2 else ytxt,production_year=blank(y-R.choice([0,0,1,1,2]),.15),end_year=end,status=st,
      genre=g,genres="|".join(gs),category=blank(R.choice(VARIANT[g]),.1),keywords="|".join(R.sample(KW[g].split(";"),3)),
      description=desc,short_description=blank(short,.08),tagline=blank(R.choice(opts(tag,";")),.25),
@@ -422,6 +433,73 @@ for i,(ty,g,t,de,lc,o) in enumerate(work,1):
      director=R.choice(crew),writer=blank(R.choice(crew),.12),studio=R.choice(studios),network="" if m else R.choice(nets),
      **aids,lead_actor=blank(cn[0],.1),cast_names=("; ".join(a["sort_name"] for a in cast) if style<.2 else ", ".join(cn)),
      seasons_count=ns,episodes_count=ne,budget_usd=blank(bud,.3) if m else "",revenue_usd=blank(int(bud*R.lognormvariate(.5,.9)),.35) if m else "",
-     external_id=blank(f"xm{R.randint(10**6,10**7-1)}",.1),legacy_id=blank(R.randint(100,99999),.4),source=R.choice(["import_a","import_b","manual"]),updated_at=(dt.datetime(2024,1,1)+dt.timedelta(minutes=R.randint(0,1500000))).isoformat()+"Z"))
+     external_id=blank(f"xm{R.randint(10**6,10**7-1)}",.1),legacy_id=blank(R.randint(100,99999),.4),source=R.choice(["import_a","import_b","manual"]),updated_at=(dt.datetime(2024,1,1)+dt.timedelta(minutes=R.randint(0,1500000))).isoformat()+"Z"),eps
+for w in work:
+    row,eps=make_title(next_id("T",4),*w,TODAY); T.append(row); E.extend(eps)
 for a in A: a["title_count"]=use[a["actor_id"]]
-write("titles.csv",T); write("actors.csv",A); write("episodes.csv",E)
+write("gen1","titles.csv",T); write("gen1","actors.csv",A); write("gen1","episodes.csv",E)
+
+# later generations: each starts from the one before, three months later
+NOUNS=[("Lanterns","Laternen"),("Orchards","Obstgärten"),("Mirrors","Spiegel"),("Bells","Glocken"),("Ashes","Aschen"),("Wolves","Wölfe"),("Rivers","Flüsse"),("Strangers","Fremde"),("Ghosts","Geister"),("Engines","Maschinen"),
+("Saints","Heilige"),("Lighthouses","Leuchttürme"),("Thieves","Diebe"),("Echoes","Echos"),("Gardens","Gärten"),("Kings","Könige"),("Storms","Stürme"),("Letters","Briefe"),("Bridges","Brücken"),("Shadows","Schatten")]
+PLACES="Harrowgate Velmont Quillby Ostermark Brannock Lissard Fenmouth Corvale Duskmoor Ambergate Wrenfield Tolvik Saltcombe Marrowdeep Kestrelbay Ravensholt Ilverton Grimhollow Pellucid Cayne Ashbury Vey".split()
+EW1="Broken Second Silent Last Hidden Wrong Red Empty Long Borrowed Cold Open".split(); EW2="Door Letter Promise Guest Bridge Witness Storm Key Supper Signal Garden Debt".split()
+FILLS={"localized_title":lambda r:by.get(r["title"],""),"tagline":lambda r:R.choice(opts(P[r["genre"]][3],";")),"writer":lambda r:R.choice(crew),
+"language":lambda r:LANG[r["original_language"]],"country_code":lambda r:next((c for v in CTRY.values() for n,c in v if n==r["country"]),"")}
+def new_work():
+    while 1:
+        n,p=R.choice(NOUNS),R.choice(PLACES); t=f"{n[0]} of {p}"
+        if t not in by: by[t]=f"{n[1]} von {p}"; return ["movie" if R.random()<.7 else "series",R.choice(list(TITLES)),t,by[t],"en",t]
+def modify(row,eps,today):
+    row=dict(row); eps=[dict(e) for e in eps]
+    kinds=R.sample(["votes","fill","runtime"],R.choice([1,1,2]))+(["episodes"] if row["status"]=="Returning Series" else [])
+    if "fill" in kinds:
+        blanks=[k for k in FILLS if row[k]==""]
+        if blanks: k=R.choice(blanks); row[k]=FILLS[k](row)
+        else: kinds.append("votes")
+    if "votes" in kinds:
+        row["rating_count"]=int(int(row["rating_count"])*R.uniform(1.05,1.4))+1; row["rating"]=round(min(9.4,max(2.1,float(row["rating"])+R.gauss(0,.15))),1)
+        if row["stars"]!="": row["stars"]=round(row["rating"])/2
+    if "runtime" in kinds:
+        rt=int(row["runtime_minutes"])+R.choice([-3,-2,-1,1,2,3]); row["runtime_minutes"]=rt
+        if row["runtime_text"]!="": row["runtime_text"]=f"{rt} min"
+    if "episodes" in kinds:
+        last=eps[-1]; sn=int(last["season_number"]); en=int(last["episode_number"]); ab=int(last["absolute_number"])
+        if R.random()<.4: sn+=1; en=0
+        c=R.randint(1,4); start=max(dt.date.fromisoformat(last["air_date"])+dt.timedelta(7),today-dt.timedelta(7*(c-1)+R.randint(0,40)))
+        for k in range(c):
+            en+=1; ab+=1
+            eps.append(dict(last,episode_id=next_id("E",5),season_number=sn,episode_number=en,absolute_number=ab,episode_code=f"S{sn:02d}E{en:02d}",title=f"The {R.choice(EW1)} {R.choice(EW2)}",
+                air_date=(start+dt.timedelta(7*k)).isoformat(),runtime_minutes=int(row["runtime_minutes"])+R.randint(-3,4),rating=round(min(9.8,max(2,float(row["rating"])+R.gauss(0,.5))),1),votes=max(5,int(int(row["rating_count"])*R.uniform(.03,.15)))))
+        row["seasons_count"]=sn; row["episodes_count"]=ab
+        if R.random()<.3: row["status"]="Ended"; row["end_year"]=int(eps[-1]["air_date"][:4])
+    row["updated_at"]=(dt.datetime.combine(today,dt.time())-dt.timedelta(minutes=R.randint(0,60*24*80))).isoformat()+"Z"
+    return row,eps
+def write_generation(n,rows,episodes):
+    counts=Counter(r[f"actor_{k}_id"] for r in rows for k in range(1,6) if r[f"actor_{k}_id"])
+    write(f"gen{n}","titles.csv",rows); write(f"gen{n}","actors.csv",[dict(a,title_count=counts[a["actor_id"]]) for a in A])
+    write(f"gen{n}","episodes.csv",[e for r in rows for e in episodes[r["id"]]])
+dates=[TODAY]; rows=T; episodes={r["id"]:[e for e in E if e["series_id"]==r["id"]] for r in T}
+for n in range(2,ARGS.generations+1):
+    today=dates[-1]+dt.timedelta(91); dates.append(today)
+    ids=[r["id"] for r in rows]; assert ARGS.removed+ARGS.modified<=len(ids), "More titles to remove and modify than a generation holds"
+    removed=set(R.sample(ids,ARGS.removed)); kept=[r for r in rows if r["id"] not in removed]
+    # at least one returning series, so every generation also changes episodes
+    returning=[r["id"] for r in kept if r["status"]=="Returning Series"]; modified=set(R.sample(returning,1) if returning and ARGS.modified else [])
+    modified|=set(R.sample([r["id"] for r in kept if r["id"] not in modified],ARGS.modified-len(modified))); changes=[]
+    nxt=[]; eps_next={}
+    for r in rows:
+        if r["id"] in removed: changes.append(dict(id=r["id"],change="removed",fields="")); continue
+        if r["id"] in modified:
+            new,eps=modify(r,episodes[r["id"]],today)
+            fields=[k for k in new if new[k]!=r[k]]+(["episodes"] if eps!=episodes[r["id"]] else [])
+            changes.append(dict(id=r["id"],change="modified",fields="|".join(fields))); r=new; episodes_of=eps
+        else: episodes_of=episodes[r["id"]]
+        nxt.append(r); eps_next[r["id"]]=episodes_of
+    for _ in range(ARGS.added):
+        r,eps=make_title(next_id("T",4),*new_work(),today); nxt.append(r); eps_next[r["id"]]=eps
+        changes.append(dict(id=r["id"],change="added",fields=""))
+    rows,episodes=nxt,eps_next
+    write_generation(n,rows,episodes); write(f"gen{n}","changes.csv",sorted(changes,key=lambda c:c["id"]))
+with open(os.path.join(OUT,"manifest.json"),"w",encoding="utf-8") as f:
+    json.dump(dict(seed=SEED,generations=ARGS.generations,added=ARGS.added,modified=ARGS.modified,removed=ARGS.removed,generation_dates=[d.isoformat() for d in dates]),f,indent=2)

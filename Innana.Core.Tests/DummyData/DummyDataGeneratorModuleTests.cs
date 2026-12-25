@@ -31,12 +31,36 @@ public class DummyDataGeneratorModuleTests : IDisposable
     }
 
     [Fact]
-    public async Task StartAsync_GenerateOption_GeneratesDefaultSeed()
+    public async Task StartAsync_GenerateOption_GeneratesAllGenerationsOfDefaultSeed()
     {
         await StartModuleAsync("--gen-dummy-data", _dataRootPathOption);
 
         AssertGeneratedData(DummyDataGeneratorService.DefaultSeed);
         Assert.Equal([GetSeedFolderPath(DummyDataGeneratorService.DefaultSeed)], Directory.GetDirectories(_dataRootPath));
+    }
+
+    [Fact]
+    public async Task StartAsync_GenerateOption_GeneratesChangesBetweenGenerations()
+    {
+        await StartModuleAsync("--gen-dummy-data", _dataRootPathOption);
+
+        for (var generation = 2; generation <= DummyDataGeneratorService.GenerationCount; generation++)
+        {
+            var previousTitleIds = ReadFirstColumn(DummyDataGeneratorService.DefaultSeed, generation - 1, "titles.csv").ToHashSet();
+            var titleIds = ReadFirstColumn(DummyDataGeneratorService.DefaultSeed, generation, "titles.csv").ToHashSet();
+            var changedTitleIds = File.ReadAllLines(GetDataFilePath(DummyDataGeneratorService.DefaultSeed, generation, DummyDataGeneratorService.ChangesFileName))
+                .Skip(1)
+                .Select(line => line.Split(','))
+                .GroupBy(columns => columns[1], columns => columns[0])
+                .ToDictionary(group => group.Key, group => group.ToHashSet());
+
+            Assert.Equal(DummyDataGeneratorService.AddedTitlesPerGeneration, changedTitleIds["added"].Count);
+            Assert.Equal(DummyDataGeneratorService.ModifiedTitlesPerGeneration, changedTitleIds["modified"].Count);
+            Assert.Equal(DummyDataGeneratorService.RemovedTitlesPerGeneration, changedTitleIds["removed"].Count);
+            Assert.Equal(titleIds.Except(previousTitleIds).Order(), changedTitleIds["added"].Order());
+            Assert.Equal(previousTitleIds.Except(titleIds).Order(), changedTitleIds["removed"].Order());
+            Assert.Subset(previousTitleIds.Intersect(titleIds).ToHashSet(), changedTitleIds["modified"]);
+        }
     }
 
     [Fact]
@@ -54,7 +78,7 @@ public class DummyDataGeneratorModuleTests : IDisposable
         await StartModuleAsync("--gen-dummy-data=7", _dataRootPathOption);
         await StartModuleAsync("--gen-dummy-data=9", _dataRootPathOption);
 
-        Assert.NotEqual(ReadTitles(7), ReadTitles(9));
+        Assert.NotEqual(File.ReadAllText(GetDataFilePath(7, 1, "titles.csv")), File.ReadAllText(GetDataFilePath(9, 1, "titles.csv")));
     }
 
     [Fact]
@@ -76,7 +100,7 @@ public class DummyDataGeneratorModuleTests : IDisposable
     [Fact]
     public async Task StartAsync_GenerateOptionWithExistingData_KeepsData()
     {
-        AddExistingData(DummyDataGeneratorService.DefaultSeed);
+        await AddExistingDataAsync(DummyDataGeneratorService.DefaultSeed);
 
         await StartModuleAsync("--gen-dummy-data", _dataRootPathOption);
 
@@ -86,8 +110,20 @@ public class DummyDataGeneratorModuleTests : IDisposable
     [Fact]
     public async Task StartAsync_GenerateOptionWithIncompleteData_ReplacesData()
     {
-        AddExistingData(DummyDataGeneratorService.DefaultSeed);
-        File.Delete(Path.Combine(GetSeedFolderPath(DummyDataGeneratorService.DefaultSeed), "actors.csv"));
+        await AddExistingDataAsync(DummyDataGeneratorService.DefaultSeed);
+        File.Delete(GetDataFilePath(DummyDataGeneratorService.DefaultSeed, 2, "actors.csv"));
+
+        await StartModuleAsync("--gen-dummy-data", _dataRootPathOption);
+
+        AssertGeneratedData(DummyDataGeneratorService.DefaultSeed);
+    }
+
+    [Fact]
+    public async Task StartAsync_GenerateOptionWithDataOfOtherCounts_ReplacesData()
+    {
+        await AddExistingDataAsync(DummyDataGeneratorService.DefaultSeed);
+        var manifestPath = Path.Combine(GetSeedFolderPath(DummyDataGeneratorService.DefaultSeed), DummyDataGeneratorService.ManifestFileName);
+        File.WriteAllText(manifestPath, File.ReadAllText(manifestPath).Replace("\"added\": 10", "\"added\": 3"));
 
         await StartModuleAsync("--gen-dummy-data", _dataRootPathOption);
 
@@ -97,7 +133,7 @@ public class DummyDataGeneratorModuleTests : IDisposable
     [Fact]
     public async Task StartAsync_ForceOptionWithExistingData_ReplacesData()
     {
-        AddExistingData(DummyDataGeneratorService.DefaultSeed);
+        await AddExistingDataAsync(DummyDataGeneratorService.DefaultSeed);
         var leftoverFilePath = Path.Combine(GetSeedFolderPath(DummyDataGeneratorService.DefaultSeed), "leftover.txt");
         File.WriteAllText(leftoverFilePath, "not generated");
 
@@ -110,8 +146,8 @@ public class DummyDataGeneratorModuleTests : IDisposable
     [Fact]
     public async Task StartAsync_ForceOptionWithSeed_ReplacesOnlyThatSeed()
     {
-        AddExistingData(DummyDataGeneratorService.DefaultSeed);
-        AddExistingData(7);
+        await AddExistingDataAsync(DummyDataGeneratorService.DefaultSeed);
+        await AddExistingDataAsync(7);
 
         await StartModuleAsync("--gen-dummy-data=7", "--force-gen-dummy-data", _dataRootPathOption);
 
@@ -136,36 +172,46 @@ public class DummyDataGeneratorModuleTests : IDisposable
         await new DummyDataGeneratorModule().StartAsync(services, TestContext.Current.CancellationToken);
     }
 
-    private void AddExistingData(int seed)
+    // Generates the data, then marks its first titles file, so it can be told apart from data generated later
+    private async Task AddExistingDataAsync(int seed)
     {
-        Directory.CreateDirectory(GetSeedFolderPath(seed));
-        foreach (var fileName in DummyDataGeneratorService.DataFileNames)
-            File.WriteAllText(Path.Combine(GetSeedFolderPath(seed), fileName), ExistingFileContent);
+        await StartModuleAsync($"--gen-dummy-data={seed}", _dataRootPathOption);
+        File.WriteAllText(GetDataFilePath(seed, 1, "titles.csv"), ExistingDataMarker);
     }
 
     private void AssertExistingData(int seed)
     {
-        foreach (var fileName in DummyDataGeneratorService.DataFileNames)
-            Assert.Equal(ExistingFileContent, File.ReadAllText(Path.Combine(GetSeedFolderPath(seed), fileName)));
+        Assert.Equal(ExistingDataMarker, File.ReadAllText(GetDataFilePath(seed, 1, "titles.csv")));
     }
 
     private void AssertGeneratedData(int seed)
     {
-        foreach (var fileName in DummyDataGeneratorService.DataFileNames)
+        for (var generation = 1; generation <= DummyDataGeneratorService.GenerationCount; generation++)
         {
-            var filePath = Path.Combine(GetSeedFolderPath(seed), fileName);
-            Assert.True(File.Exists(filePath), $"Missing {filePath}");
-            var content = File.ReadAllText(filePath);
-            Assert.NotEqual(ExistingFileContent, content);
-            Assert.True(content.Split('\n').Length > 2, $"{filePath} holds no rows besides its header.");
+            var fileNames = generation == 1
+                ? DummyDataGeneratorService.DataFileNames
+                : DummyDataGeneratorService.DataFileNames.Append(DummyDataGeneratorService.ChangesFileName);
+            foreach (var fileName in fileNames)
+            {
+                var filePath = GetDataFilePath(seed, generation, fileName);
+                Assert.True(File.Exists(filePath), $"Missing {filePath}");
+                Assert.True(File.ReadAllLines(filePath).Length > 1, $"{filePath} holds no rows besides its header.");
+            }
         }
+        Assert.True(File.Exists(Path.Combine(GetSeedFolderPath(seed), DummyDataGeneratorService.ManifestFileName)), "Missing the manifest");
     }
 
-    private string ReadTitles(int seed) => File.ReadAllText(Path.Combine(GetSeedFolderPath(seed), "titles.csv"));
+    // The ids come first and never hold commas, unlike later columns
+    private IEnumerable<string> ReadFirstColumn(int seed, int generation, string fileName)
+    {
+        return File.ReadAllLines(GetDataFilePath(seed, generation, fileName)).Skip(1).Select(line => line.Split(',')[0]);
+    }
+
+    private string GetDataFilePath(int seed, int generation, string fileName) => Path.Combine(GetSeedFolderPath(seed), $"gen{generation}", fileName);
 
     private string GetSeedFolderPath(int seed) => Path.Combine(_dataRootPath, $"seed{seed}");
 
-    private const string ExistingFileContent = "existing data";
+    private const string ExistingDataMarker = "existing data";
 
     private readonly string _dataRootPath;
     private readonly string _dataRootPathOption;

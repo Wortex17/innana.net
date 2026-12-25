@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Abstractions;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 
 namespace Innana.Core.DummyData;
@@ -16,6 +17,13 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
     public const string DataRootPathOption = "--gen-dummy-data-path";
     public const int DefaultSeed = 42;
     public const string DataFolderName = "dummydata";
+    public const int GenerationCount = 3;
+    public const int AddedTitlesPerGeneration = 10;
+    public const int ModifiedTitlesPerGeneration = 10;
+    public const int RemovedTitlesPerGeneration = 10;
+    public const string GenerationFolderNamePrefix = "gen";
+    public const string ManifestFileName = "manifest.json";
+    public const string ChangesFileName = "changes.csv";
     public static readonly IReadOnlyList<string> DataFileNames = ["titles.csv", "actors.csv", "episodes.csv"];
 
     public bool IsGenerationRequested => _launchOptions.Value.IsGenerationRequested;
@@ -44,6 +52,14 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
         return dataRootPath is null ? null : GetDataFolderPath(dataRootPath, seed);
     }
 
+    public string? GetGenerationFolderPath(int generation, int seed = DefaultSeed)
+    {
+        if (generation is < 1 or > GenerationCount)
+            throw new ArgumentOutOfRangeException(nameof(generation), generation, $"The dummy data has generations 1 to {GenerationCount}.");
+        var dataFolderPath = GetDataFolderPath(seed);
+        return dataFolderPath is null ? null : GetGenerationFolderPath(dataFolderPath, generation);
+    }
+
     public Task<string> GenerateIfMissingAsync(int seed = DefaultSeed, CancellationToken cancellationToken = default)
     {
         return GenerateAsync(seed, false, cancellationToken);
@@ -62,7 +78,7 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
                                                    "Dummy data can only be generated from within a checkout of the repository.");
         var dataRootPath = _launchOptions.Value.DataRootPath ?? _fileSystem.Path.Combine(repositoryRootPath, DataFolderName);
         var dataFolderPath = GetDataFolderPath(dataRootPath, seed);
-        if (!replaceExisting && IsDataComplete(dataFolderPath))
+        if (!replaceExisting && IsDataComplete(dataFolderPath, seed))
         {
             _logger.LogDebug("Dummy data of seed {Seed} already exists in {FolderPath}", seed, dataFolderPath);
             return dataFolderPath;
@@ -74,7 +90,7 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
         {
             var scriptPath = _fileSystem.Path.Combine(repositoryRootPath, GeneratorScriptRelativePath);
             await RunGeneratorScriptAsync(scriptPath, seed, incompleteFolderPath, cancellationToken);
-            MoveIntoPlace(incompleteFolderPath, dataFolderPath, replaceExisting);
+            MoveIntoPlace(incompleteFolderPath, dataFolderPath, seed, replaceExisting);
         }
         finally
         {
@@ -148,21 +164,62 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
         return _fileSystem.Path.Combine(dataRootPath, $"seed{seed.ToString(CultureInfo.InvariantCulture)}");
     }
 
-    private bool IsDataComplete(string dataFolderPath)
+    private string GetGenerationFolderPath(string dataFolderPath, int generation)
     {
-        return DataFileNames.All(fileName => _fileSystem.File.Exists(_fileSystem.Path.Combine(dataFolderPath, fileName)));
+        return _fileSystem.Path.Combine(dataFolderPath, $"{GenerationFolderNamePrefix}{generation.ToString(CultureInfo.InvariantCulture)}");
     }
 
-    private void MoveIntoPlace(string generatedFolderPath, string dataFolderPath, bool replaceExisting)
+    /// <returns>Whether all generations are there and the manifest names the same seed and counts, ie. the data was generated as it is wanted now</returns>
+    private bool IsDataComplete(string dataFolderPath, int seed)
     {
-        // Leftovers of an older run that did not complete, eg. with files deleted by hand, are replaced as well
-        if (_fileSystem.Directory.Exists(dataFolderPath) && (replaceExisting || !IsDataComplete(dataFolderPath)))
+        for (var generation = 1; generation <= GenerationCount; generation++)
+        {
+            var generationFolderPath = GetGenerationFolderPath(dataFolderPath, generation);
+            var fileNames = generation == 1 ? DataFileNames : DataFileNames.Append(ChangesFileName);
+            if (!fileNames.All(fileName => _fileSystem.File.Exists(_fileSystem.Path.Combine(generationFolderPath, fileName))))
+                return false;
+        }
+        return IsManifestMatching(_fileSystem.Path.Combine(dataFolderPath, ManifestFileName), seed);
+    }
+
+    private bool IsManifestMatching(string manifestPath, int seed)
+    {
+        if (!_fileSystem.File.Exists(manifestPath))
+            return false;
+        try
+        {
+            using var manifest = JsonDocument.Parse(_fileSystem.File.ReadAllText(manifestPath));
+            return HasValue(manifest.RootElement, "seed", seed)
+                   && HasValue(manifest.RootElement, "generations", GenerationCount)
+                   && HasValue(manifest.RootElement, "added", AddedTitlesPerGeneration)
+                   && HasValue(manifest.RootElement, "modified", ModifiedTitlesPerGeneration)
+                   && HasValue(manifest.RootElement, "removed", RemovedTitlesPerGeneration);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        static bool HasValue(JsonElement element, string propertyName, int expectedValue)
+        {
+            return element.ValueKind == JsonValueKind.Object
+                   && element.TryGetProperty(propertyName, out var property)
+                   && property.ValueKind == JsonValueKind.Number
+                   && property.TryGetInt32(out var value)
+                   && value == expectedValue;
+        }
+    }
+
+    private void MoveIntoPlace(string generatedFolderPath, string dataFolderPath, int seed, bool replaceExisting)
+    {
+        // Data that is incomplete or generated with other counts is replaced as well, eg. with files deleted by hand
+        if (_fileSystem.Directory.Exists(dataFolderPath) && (replaceExisting || !IsDataComplete(dataFolderPath, seed)))
             _fileSystem.Directory.Delete(dataFolderPath, true);
         try
         {
             _fileSystem.Directory.Move(generatedFolderPath, dataFolderPath);
         }
-        catch (IOException) when (IsDataComplete(dataFolderPath))
+        catch (IOException) when (IsDataComplete(dataFolderPath, seed))
         {
             // Another run generated the same data first
         }
@@ -174,7 +231,14 @@ public class DummyDataGeneratorService : IDummyDataGeneratorService
         var pythonCommand = OperatingSystem.IsWindows() ? "python" : "python3";
         var startInfo = new ProcessStartInfo(pythonCommand)
         {
-            ArgumentList = { "-I", scriptPath, "--seed", seed.ToString(CultureInfo.InvariantCulture), "--out", outputFolderPath },
+            ArgumentList =
+            {
+                "-I", scriptPath, "--seed", seed.ToString(CultureInfo.InvariantCulture), "--out", outputFolderPath,
+                "--generations", GenerationCount.ToString(CultureInfo.InvariantCulture),
+                "--added", AddedTitlesPerGeneration.ToString(CultureInfo.InvariantCulture),
+                "--modified", ModifiedTitlesPerGeneration.ToString(CultureInfo.InvariantCulture),
+                "--removed", RemovedTitlesPerGeneration.ToString(CultureInfo.InvariantCulture),
+            },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

@@ -5,4 +5,5 @@
   </Folder>
   <Project Path="Innana.Core.Tests/Innana.Core.Tests.csproj" />
   <Project Path="Innana.Core/Innana.Core.csproj" />
+  <Project Path="Innana.Testkit/Innana.Testkit.csproj" />
 </Solution>

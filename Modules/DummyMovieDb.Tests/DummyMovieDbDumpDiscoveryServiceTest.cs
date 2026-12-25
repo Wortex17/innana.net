@@ -1,11 +1,19 @@
 ﻿using System.IO.Abstractions;
+using System.Text.Json;
 using Innana.Core.DummyData;
 using Innana.Testkit.DummyData;
 
 namespace Innana.Module.DummyMovieDb.Tests;
 
-public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData)
+public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData) : IDisposable
 {
+    private readonly string _tempRoot = Path.Combine(Path.GetTempPath(), "innana-tests", Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempRoot))
+            Directory.Delete(_tempRoot, recursive: true);
+    }
 
     [Fact]
     public async Task DiscoverBulkSources()
@@ -48,5 +56,100 @@ public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData)
             Assert.Equal(DummyMovieDbBulkStoreProvider.StoreBuilderId, bulkStore.StoreBuilderId);
             Assert.False(bulkStore.IsBuilt);
         }
+    }
+
+    [Fact]
+    public async Task BuildBulkStore()
+    {
+        var fs = new FileSystem();
+        CopyGeneration(2);
+        var bulkStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+
+        await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(bulkStore, TestContext.Current.CancellationToken);
+
+        Assert.True(bulkStore.IsBuilt);
+        var storeDir = Path.Combine(bulkStore.Source.Path, DummyMovieDbBulkStoreProvider.StoreBuilderId);
+        Assert.Equal(Path.Combine(storeDir, DummyMovieDbBulkStoreProvider.StoreDatabaseFileName), bulkStore.DatabaseFilePath);
+        Assert.Equal(Path.Combine(storeDir, DummyMovieDbBulkStoreProvider.StoreManifestFileName), bulkStore.ManifestFilePath);
+        Assert.True(File.Exists(bulkStore.DatabaseFilePath));
+
+        var manifest = JsonSerializer.Deserialize<DummyMovieDbBulkStoreManifest>(
+            await File.ReadAllTextAsync(bulkStore.ManifestFilePath!, TestContext.Current.CancellationToken),
+            DummyMovieDbBulkStoreManifest.JsonOptions);
+        Assert.NotNull(manifest);
+        Assert.Equal(DummyMovieDbBulkStoreProvider.StoreBuilderId, manifest.StoreBuilderId);
+        Assert.Equal(DummyMovieDbBulkStoreProvider.DataProviderId, manifest.ProviderId);
+        Assert.Equal(bulkStore.Source.Name, manifest.SourceName);
+        Assert.Equal(DummyMovieDbBulkStoreProvider.StoreDatabaseFileName, manifest.DatabaseFileName);
+        Assert.Equal(
+            [DummyMovieDbDumpReader.TitlesFileName, DummyMovieDbDumpReader.ActorsFileName, DummyMovieDbDumpReader.EpisodesFileName],
+            manifest.SourceFiles.Select(sourceFile => sourceFile.Name));
+        foreach (var sourceFile in manifest.SourceFiles)
+        {
+            Assert.True(sourceFile.Exists);
+            Assert.Equal(new FileInfo(Path.Combine(bulkStore.Source.Path, sourceFile.Name)).Length, sourceFile.Length);
+            Assert.Matches("^[0-9a-f]{64}$", sourceFile.QuickHash);
+        }
+        Assert.Equal(manifest.SourceFiles.Count, manifest.SourceFiles.Select(sourceFile => sourceFile.QuickHash).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task DiscoverBuiltBulkStore()
+    {
+        var fs = new FileSystem();
+        CopyGeneration(2);
+        var builtStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+        await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(builtStore, TestContext.Current.CancellationToken);
+
+        var bulkStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+
+        Assert.NotSame(builtStore, bulkStore);
+        Assert.True(bulkStore.IsBuilt);
+        Assert.Equal(builtStore.Source.Path, bulkStore.Source.Path);
+        Assert.Equal(DummyMovieDbBulkStoreProvider.StoreBuilderId, bulkStore.StoreBuilderId);
+        Assert.Equal(builtStore.DatabaseFilePath, bulkStore.DatabaseFilePath);
+        Assert.Equal(builtStore.ManifestFilePath, bulkStore.ManifestFilePath);
+    }
+
+    [Fact]
+    public async Task RebuildUnfinishedBulkStore()
+    {
+        var fs = new FileSystem();
+        CopyGeneration(2);
+        var builtStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+        await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(builtStore, TestContext.Current.CancellationToken);
+        File.Delete(builtStore.ManifestFilePath!);
+        var leftoverFilePath = Path.Combine(Path.GetDirectoryName(builtStore.DatabaseFilePath)!, "leftover.tmp");
+        await File.WriteAllTextAsync(leftoverFilePath, "", TestContext.Current.CancellationToken);
+
+        var bulkStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
+        Assert.False(bulkStore.IsBuilt);
+        Assert.Null(bulkStore.ManifestFilePath);
+
+        await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(bulkStore, TestContext.Current.CancellationToken);
+
+        Assert.True(bulkStore.IsBuilt);
+        Assert.True(File.Exists(bulkStore.ManifestFilePath));
+        Assert.True(File.Exists(bulkStore.DatabaseFilePath));
+        Assert.False(File.Exists(leftoverFilePath));
+    }
+
+    /// <summary>
+    /// Copies one generation of the dummy data into the temp root.
+    /// Stores are built in a copy so the shared dummy data stays unbuilt for the other tests.
+    /// </summary>
+    private void CopyGeneration(int generation)
+    {
+        var sourceDir = dummyData.GetGenerationFolderPath(generation);
+        var targetDir = Directory.CreateDirectory(Path.Combine(_tempRoot, Path.GetFileName(sourceDir))).FullName;
+        foreach (var file in Directory.GetFiles(sourceDir))
+            File.Copy(file, Path.Combine(targetDir, Path.GetFileName(file)));
+    }
+
+    private async Task<List<DummyMovieDbBulkStore>> DiscoverBulkStoresOfTempRoot(IFileSystem fs)
+    {
+        var sourceDiscovery = new DummyMovieDbDumpDiscoveryService(fs);
+        sourceDiscovery.ConfigureDiscoveryRoot(_tempRoot);
+        return await new DummyMovieDbBulkStoreProvider(fs).DiscoverBulkStores(await sourceDiscovery.DiscoverBulkSources());
     }
 }

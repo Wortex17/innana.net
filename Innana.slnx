@@ -1,4 +1,8 @@
 <Solution>
+  <Folder Name="/Modules/">
+    <Project Path="Modules/DummyMovieDb.Tests/DummyMovieDb.Tests.csproj" />
+    <Project Path="Modules/DummyMovieDb/DummyMovieDb.csproj" />
+  </Folder>
   <Project Path="Innana.Core.Tests/Innana.Core.Tests.csproj" />
   <Project Path="Innana.Core/Innana.Core.csproj" />
 </Solution>

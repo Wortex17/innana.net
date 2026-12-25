@@ -1,0 +1,13 @@
+﻿<Project>
+
+  <!-- MSBuild only picks up the nearest Directory.Build.props, so the one of the repository is imported explicitly -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup>
+    <!-- Module projects are named short, eg. DummyMovieDb.csproj, so the IDE shows them short; their outputs keep the full name -->
+    <AssemblyName>Innana.Module.$(MSBuildProjectName)</AssemblyName>
+    <RootNamespace>Innana.Module.$(MSBuildProjectName)</RootNamespace>
+    <PackageId>Infrablack.Innana.Module.$(MSBuildProjectName)</PackageId>
+  </PropertyGroup>
+
+</Project>

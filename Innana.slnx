@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Innana.Core.Tests/Innana.Core.Tests.csproj" />
+  <Project Path="Innana.Core/Innana.Core.csproj" />
+</Solution>

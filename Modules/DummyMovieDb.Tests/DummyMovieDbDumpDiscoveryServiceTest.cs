@@ -154,7 +154,7 @@ public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData) : 
         switch (change)
         {
             case "changed source file":
-                await File.AppendAllTextAsync(Path.Combine(sourceDir, DummyMovieDbDumpReader.TitlesFileName), "\r\n", cancellationToken);
+                await ChangeFirstRecord(Path.Combine(sourceDir, DummyMovieDbDumpReader.TitlesFileName), cancellationToken);
                 break;
             case "removed source file":
                 File.Delete(Path.Combine(sourceDir, DummyMovieDbDumpReader.ActorsFileName));
@@ -187,7 +187,7 @@ public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData) : 
         var titlesFilePath = Path.Combine(_tempRoot, "gen2", DummyMovieDbDumpReader.TitlesFileName);
         var builtStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
         await new DummyMovieDbBulkStoreProvider(fs).BuildBulkStore(builtStore, TestContext.Current.CancellationToken);
-        await File.AppendAllTextAsync(titlesFilePath, "\r\n", TestContext.Current.CancellationToken);
+        await ChangeFirstRecord(titlesFilePath, TestContext.Current.CancellationToken);
         var bulkStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
         Assert.Equal(DummyMovieDbBulkStoreBuildState.OutOfSync, bulkStore.BuildState);
 
@@ -196,6 +196,16 @@ public class DummyMovieDbDumpDiscoveryServiceTest(DummyDataFixture dummyData) : 
         Assert.Equal(DummyMovieDbBulkStoreBuildState.Built, bulkStore.BuildState);
         var rediscoveredStore = Assert.Single(await DiscoverBulkStoresOfTempRoot(fs));
         Assert.Equal(DummyMovieDbBulkStoreBuildState.Built, rediscoveredStore.BuildState);
+    }
+
+    /// <summary>
+    /// Changes the id of the first record, the way a newer dump would differ, and keeps the file valid.
+    /// </summary>
+    private static async Task ChangeFirstRecord(string filePath, CancellationToken cancellationToken)
+    {
+        var lines = await File.ReadAllLinesAsync(filePath, cancellationToken);
+        lines[1] = lines[1].Insert(lines[1].IndexOf(','), "b");
+        await File.WriteAllLinesAsync(filePath, lines, cancellationToken);
     }
 
     /// <summary>

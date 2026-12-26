@@ -196,6 +196,15 @@ public class DummyMovieDbBulkStoreProvider(IFileSystem fileSystem)
 
         var sourceFiles = await DescribeSourceFiles([sourceTitlesFile, sourceActorsFile, sourceEpisodesFile], cancellationToken);
 
+        // Read before the old store is replaced, so a dump that fails to read leaves it as it is.
+        // The records are dropped for now, until they go into the database.
+        if (sourceTitlesFile.Exists)
+            NoOpRecords(new DummyMovieDbDumpTitlesReaderV0(fileSystem, sourceTitlesFile.FullName).ReadTitles(), cancellationToken);
+        if (sourceActorsFile.Exists)
+            NoOpRecords(new DummyMovieDbDumpActorsReaderV0(fileSystem, sourceActorsFile.FullName).ReadActors(), cancellationToken);
+        if (sourceEpisodesFile.Exists)
+            NoOpRecords(new DummyMovieDbDumpEpisodesReaderV0(fileSystem, sourceEpisodesFile.FullName).ReadEpisodes(), cancellationToken);
+
         // Leftovers of a build that did not finish, or the out of sync store this one replaces
         var storeDir = bulkSourceDir.SubDirectory(StoreBuilderId);
         if (storeDir.Exists)
@@ -217,6 +226,13 @@ public class DummyMovieDbBulkStoreProvider(IFileSystem fileSystem)
         bulkStore.DatabaseFilePath = databaseFile.FullName;
         bulkStore.ManifestFilePath = manifestFile.FullName;
         bulkStore.BuildState = DummyMovieDbBulkStoreBuildState.Built;
+    }
+
+    private static void NoOpRecords<TRecord>(IEnumerable<TRecord> records, CancellationToken cancellationToken)
+    {
+        //DO nothing but read for now
+        foreach (var _ in records)
+            cancellationToken.ThrowIfCancellationRequested();
     }
 
     private static async Task<List<DummyMovieDbBulkStoreManifest.SourceFile>> DescribeSourceFiles(IFileInfo[] files, CancellationToken cancellationToken)

@@ -7,6 +7,10 @@
     </PropertyGroup>
 
     <ItemGroup>
+      <PackageReference Include="Sep" />
+    </ItemGroup>
+
+    <ItemGroup>
       <ProjectReference Include="..\..\Innana.Core\Innana.Core.csproj" />
     </ItemGroup>
 
